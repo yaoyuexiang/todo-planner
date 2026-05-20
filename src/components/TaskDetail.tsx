@@ -35,6 +35,9 @@ export function TaskDetail({ task, onClose, onUpdate }: Props) {
     [...(task.subtasks ?? [])].sort((a, b) => a.sort_order - b.sort_order)
   )
   const [newSubtask, setNewSubtask] = useState('')
+  const [aiSuggestions, setAiSuggestions] = useState<string[] | null>(null)
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiError, setAiError] = useState<string | null>(null)
 
   async function saveTitle() {
     if (title.trim() === task.title) return
@@ -94,6 +97,44 @@ export function TaskDetail({ task, onClose, onUpdate }: Props) {
     const withOrder = reordered.map((s, i) => ({ ...s, sort_order: i }))
     setSubtasks(withOrder)
     await Promise.all(withOrder.map(s => patchSubtask(s.id, { sort_order: s.sort_order })))
+    onUpdate()
+  }
+
+  async function runAiBreakdown() {
+    setAiLoading(true)
+    setAiError(null)
+    setAiSuggestions(null)
+    try {
+      const res = await fetch('/api/ai/breakdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, notes }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? 'AI request failed')
+      setAiSuggestions(data.subtasks.length > 0 ? data.subtasks : null)
+      if (data.subtasks.length === 0) setAiError('AI thinks this task is already atomic — no breakdown needed.')
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : 'Something went wrong')
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  async function acceptAiSuggestions() {
+    if (!aiSuggestions) return
+    const startOrder = subtasks.length
+    const created = await Promise.all(
+      aiSuggestions.map((title, i) =>
+        fetch('/api/subtasks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task_id: task.id, title, sort_order: startOrder + i }),
+        }).then(r => r.json())
+      )
+    )
+    setSubtasks(prev => [...prev, ...created])
+    setAiSuggestions(null)
     onUpdate()
   }
 
@@ -250,13 +291,54 @@ export function TaskDetail({ task, onClose, onUpdate }: Props) {
             </div>
           </div>
 
-          {/* AI breakdown placeholder */}
-          <button
-            disabled
-            className="mb-4 w-full cursor-not-allowed rounded-lg border border-dashed border-gray-200 py-2.5 text-sm text-gray-400"
-          >
-            ✦ Break down with AI — Step 5
-          </button>
+          {/* AI breakdown */}
+          <div className="mb-4">
+            <button
+              onClick={runAiBreakdown}
+              disabled={aiLoading}
+              className="w-full rounded-lg border border-dashed border-blue-300 py-2.5 text-sm font-medium text-blue-500 hover:border-blue-400 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {aiLoading ? 'Thinking…' : '✦ Break down with AI'}
+            </button>
+
+            {aiError && (
+              <p className="mt-2 text-center text-xs text-gray-400">{aiError}</p>
+            )}
+
+            {aiSuggestions && (
+              <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50 p-3">
+                <p className="mb-2 text-xs font-medium text-blue-600">Suggested subtasks — remove any you don't want:</p>
+                <div className="flex flex-col gap-1">
+                  {aiSuggestions.map((s, i) => (
+                    <div key={i} className="flex items-start gap-2">
+                      <span className="mt-0.5 text-xs text-blue-400">›</span>
+                      <span className="flex-1 text-sm text-gray-700">{s}</span>
+                      <button
+                        onClick={() => setAiSuggestions(prev => prev!.filter((_, j) => j !== i))}
+                        className="text-base leading-none text-gray-300 hover:text-red-400"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    onClick={acceptAiSuggestions}
+                    className="flex-1 rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                  >
+                    Add {aiSuggestions.length} subtask{aiSuggestions.length !== 1 ? 's' : ''}
+                  </button>
+                  <button
+                    onClick={() => setAiSuggestions(null)}
+                    className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Actions */}
           <div className="flex gap-3">
